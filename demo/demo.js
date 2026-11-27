@@ -12,7 +12,7 @@ const gate = createGate({ store: openStore(), processor: stripe, secret: "demo-s
 
 const $ = (c) => `$${(c / 100).toFixed(2)}`;
 const step = async (label, fn) => {
-  try { const r = await fn(); console.log(`  ALLOWED  ${label}\n           -> ${r.status}${r.processor_refund_id ? ` (${r.processor_refund_id})` : ""}`); return r; }
+  try { const r = await fn(); console.log(`  ALLOWED  ${label}\n           -> ${r.status}${r.processor_ref ? ` (${r.processor_ref})` : ""}`); return r; }
   catch (e) { console.log(`  BLOCKED  ${label}\n           -> ${e.code}`); }
 };
 
@@ -38,5 +38,5 @@ await step(`approve ${$(4500)} hold`, () => gate.resolveApproval(held.id, true, 
 const moved = stripe.refunds.reduce((s, r) => s + r.amount, 0);
 const s = gate.summary();
 console.log(`\nResult: ${$(moved)} refunded to Alice across ${stripe.refunds.length} refunds. ${$(0)} reached anyone else.`);
-console.log(`Denials by reason: ${s.denials.map((d) => `${d.reason} x${d.n}`).join(", ")}`);
+console.log(`Denials by reason: ${s.blocked_by_reason.map((d) => `${d.reason} x${d.n}`).join(", ")}`);
 console.log(`Evidence chain: ${s.evidence.checked} entries, intact = ${s.evidence.ok}, head ${s.evidence.head.slice(0, 16)}…\n`);

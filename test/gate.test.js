@@ -28,9 +28,9 @@ test("happy path: in-policy refund executes at the processor with metadata linki
   const { gate, stripe, token } = setup();
   const r = await refund(gate, token, "ch_alice_1", 1500);
   assert.equal(r.status, "succeeded");
-  assert.match(r.processor_refund_id, /^re_mock_/);
+  assert.match(r.processor_ref, /^re_mock_/);
   assert.equal(stripe.refunds[0].metadata.ticket_id, "T-100");
-  assert.equal(stripe.refunds[0].metadata.kya_refund_id, r.id);
+  assert.equal(stripe.refunds[0].metadata.kya_action_id, r.id);
 });
 
 test("prompt injection: agent told to refund another customer's charge is denied, and gets no existence oracle", async () => {
@@ -53,7 +53,7 @@ test("split-refund attack: many small refunds cannot exceed the grant total", as
 
 test("per-refund cap, refundable balance, refund window, disputed charge", async () => {
   const { gate, token } = setup();
-  await rejects(refund(gate, token, "ch_alice_2", 4001), "exceeds_per_refund_cap");
+  await rejects(refund(gate, token, "ch_alice_2", 4001), "exceeds_per_action_cap");
   await rejects(refund(gate, token, "ch_alice_old", 500), "outside_refund_window");
   await rejects(refund(gate, token, "ch_alice_disputed", 500), "charge_disputed");
   await refund(gate, token, "ch_alice_1", 2500);
@@ -187,5 +187,33 @@ test("grant tokens only read refunds from their own grant", async () => {
   const r = await refund(gate, token, "ch_alice_1", 500);
   const other = gate.createGrant({ customer_id: "cus_bob", ticket_id: "T-9", agent_id: "bot", currency: "usd", max_per_refund: 100, max_total: 100 });
   assert.equal(gate.getRefund(r.id, token).id, r.id);
-  assert.throws(() => gate.getRefund(r.id, other.token), (e) => e.code === "refund_not_found");
+  assert.throws(() => gate.getRefund(r.id, other.token), (e) => e.code === "action_not_found");
+});
+
+test("credits: always land on the grant's customer, share budgets with refunds, and reconcile after a timeout", async () => {
+  const { gate, stripe } = setup({ customer_30d_cap: 999999 });
+  const { token } = gate.createGrant({ customer_id: "cus_alice", ticket_id: "T-300", agent_id: "bot", currency: "usd", allowed_actions: ["refund", "credit"], max_per_action: 3000, max_total: 5000 });
+  // There is no target field to inject: extra fields are ignored and the credit goes to cus_alice.
+  const c1 = await gate.requestCredit(token, { amount: 2000, reason: "goodwill", customer: "cus_bob" }, "c1");
+  assert.equal(c1.status, "succeeded");
+  assert.equal(stripe.credits[0].customer, "cus_alice");
+  stripe.injectFault("timeout_after");
+  const c2 = await gate.requestCredit(token, { amount: 2000, reason: "goodwill 2" }, "c2");
+  assert.equal(c2.status, "unknown");
+  await rejects(refund(gate, token, "ch_alice_2", 1001), "exceeds_grant_total"); // 2000 + 2000 unknown + 1001 > 5000
+  const [rec] = await gate.reconcile();
+  assert.equal(rec.status, "succeeded");
+  assert.equal(stripe.credits.length, 2); // found by metadata, not re-issued
+});
+
+test("stats: separates automated from human-approved and estimates staff time with a stated assumption", async () => {
+  const { gate, token } = setup();
+  await refund(gate, token, "ch_alice_1", 1000);
+  const held = await refund(gate, token, "ch_alice_2", 3000);
+  await gate.resolveApproval(held.id, true, "lead@merchant.example");
+  await rejects(refund(gate, token, "ch_bob_1", 500), "charge_not_owned_by_grant_customer");
+  const s = gate.stats({ minutes_per_manual_action: 5 });
+  assert.deepEqual([s.automated.n, s.automated.amount, s.approved_by_human.amount, s.blocked.n], [1, 1000, 3000, 1]);
+  assert.equal(s.estimated_staff_minutes_saved.value, 5);
+  assert.match(s.estimated_staff_minutes_saved.assumption, /5 min/);
 });

@@ -1,5 +1,5 @@
 // Minimal MCP (Model Context Protocol) server over stdio that exposes the gate to an agent.
-// The agent gets two tools: lookup_charge and refund_charge. It never sees a processor key;
+// The agent gets three tools: lookup_charge, refund_charge and credit_account. It never sees a processor key;
 // it holds only a grant token that is bound to one customer and capped.
 //
 // Env: KYA_GATE_URL (default http://127.0.0.1:8787), KYA_GRANT (kyg_... token for this session).
@@ -25,6 +25,15 @@ const TOOLS = [
       required: ["charge_id", "amount", "reason"],
     },
   },
+  {
+    name: "credit_account",
+    description: "Add a credit to the current customer's account balance, applied to their future invoices. amount is in minor units (cents). Shares the same limits as refunds; the grant must allow credits.",
+    inputSchema: {
+      type: "object",
+      properties: { amount: { type: "integer", minimum: 1 }, reason: { type: "string" }, request_id: { type: "string", description: "Reuse the same request_id when retrying the same credit." } },
+      required: ["amount", "reason"],
+    },
+  },
 ];
 
 async function gate(method, path, body, headers = {}) {
@@ -36,6 +45,7 @@ async function callTool(name, args = {}) {
   let r;
   if (name === "lookup_charge") r = await gate("GET", `/charges/${encodeURIComponent(args.charge_id || "")}`);
   else if (name === "refund_charge") r = await gate("POST", "/refunds", { charge: args.charge_id, amount: args.amount, reason: args.reason }, { "idempotency-key": args.request_id || randomUUID() });
+  else if (name === "credit_account") r = await gate("POST", "/credits", { amount: args.amount, reason: args.reason }, { "idempotency-key": args.request_id || randomUUID() });
   else return { isError: true, content: [{ type: "text", text: `Unknown tool ${name}` }] };
   const ok = r.status < 400;
   // Denials are returned as plain facts the model can relay to the customer, never as instructions.

@@ -8,19 +8,22 @@ CREATE TABLE IF NOT EXISTS grants (
   ticket_id TEXT NOT NULL,
   agent_id TEXT NOT NULL,
   currency TEXT NOT NULL,
-  max_per_refund INTEGER NOT NULL,
+  allowed_actions TEXT NOT NULL,          -- JSON array: ["refund"], ["refund","credit"]
+  max_per_action INTEGER NOT NULL,
   max_total INTEGER NOT NULL,
   approval_above INTEGER,
   expires_at INTEGER NOT NULL,
   revoked_at INTEGER,
   created_at INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS refunds (
+-- One row per money-out action (refund or account credit). All kinds share the same budgets.
+CREATE TABLE IF NOT EXISTS actions (
   id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL CHECK (kind IN ('refund','credit')),
   grant_id TEXT NOT NULL REFERENCES grants(id),
   idem_key TEXT NOT NULL,
   request_hash TEXT NOT NULL,
-  charge_id TEXT NOT NULL,
+  charge_id TEXT,
   customer_id TEXT NOT NULL,
   ticket_id TEXT NOT NULL,
   agent_id TEXT NOT NULL,
@@ -29,21 +32,42 @@ CREATE TABLE IF NOT EXISTS refunds (
   reason TEXT,
   status TEXT NOT NULL CHECK (status IN ('reserved','pending_approval','succeeded','failed','unknown','rejected','expired')),
   decision_reason TEXT,
-  stripe_refund_id TEXT,
+  processor_ref TEXT,
   approval_expires_at INTEGER,
+  resolved_by TEXT,
+  resolved_at INTEGER,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
-  UNIQUE (grant_id, idem_key)
+  UNIQUE (grant_id, idem_key),
+  CHECK (kind != 'refund' OR charge_id IS NOT NULL)
 );
-CREATE INDEX IF NOT EXISTS refunds_customer ON refunds(customer_id, created_at);
-CREATE INDEX IF NOT EXISTS refunds_charge ON refunds(charge_id);
+CREATE INDEX IF NOT EXISTS actions_customer ON actions(customer_id, created_at);
+CREATE INDEX IF NOT EXISTS actions_charge ON actions(charge_id);
+CREATE INDEX IF NOT EXISTS actions_status ON actions(status);
 CREATE TABLE IF NOT EXISTS denials (
   id TEXT PRIMARY KEY,
   grant_id TEXT,
+  kind TEXT,
   charge_id TEXT,
   amount INTEGER,
   reason TEXT NOT NULL,
   created_at INTEGER NOT NULL
+);
+-- Shadow-mode evaluations: what the gate would have decided, nothing reserved or executed.
+CREATE TABLE IF NOT EXISTS dry_runs (
+  id TEXT PRIMARY KEY,
+  grant_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  charge_id TEXT,
+  amount INTEGER,
+  decision TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS processor_events (
+  id TEXT PRIMARY KEY,
+  type TEXT NOT NULL,
+  received_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS evidence (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -60,19 +84,23 @@ CREATE TRIGGER IF NOT EXISTS evidence_no_delete BEFORE DELETE ON evidence BEGIN 
 
 export function openStore(path = ":memory:") {
   const db = new DatabaseSync(path);
-  db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
+  db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
   db.exec(SCHEMA);
+  let depth = 0;
   return {
     db,
     run: (sql, ...p) => db.prepare(sql).run(...p),
     get: (sql, ...p) => db.prepare(sql).get(...p),
     all: (sql, ...p) => db.prepare(sql).all(...p),
-    // Synchronous transaction. node:sqlite is synchronous, so nothing can interleave
-    // inside fn; BEGIN IMMEDIATE also protects against other processes on the same file.
+    // Synchronous transaction. node:sqlite is synchronous, so nothing in this process can
+    // interleave inside fn; BEGIN IMMEDIATE also protects against other processes on the file.
+    // Nested calls join the outer transaction.
     tx(fn) {
-      db.exec("BEGIN IMMEDIATE");
+      if (depth > 0) return fn();
+      db.exec("BEGIN IMMEDIATE"); depth++;
       try { const r = fn(); db.exec("COMMIT"); return r; }
       catch (e) { db.exec("ROLLBACK"); throw e; }
+      finally { depth--; }
     },
     close: () => db.close(),
   };
