@@ -11,7 +11,7 @@
   header { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:14px 24px; background:var(--card); border-bottom:1px solid var(--line); }
   header h1 { font-size:16px; margin:0; }
   main { max-width:1080px; margin:0 auto; padding:20px 24px 48px; }
-  .tiles { display:grid; grid-template-columns:repeat(auto-fit, minmax(180px, 1fr)); gap:12px; margin-bottom:20px; }
+  .tiles { display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:12px; margin-bottom:20px; }
   .tile { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; }
   .tile b { display:block; font-size:22px; font-variant-numeric:tabular-nums; }
   .tile span { color:var(--muted); font-size:13px; }
@@ -36,9 +36,13 @@
   .s-succeeded { color:var(--ok); } .s-failed, .s-rejected { color:var(--bad); } .s-pending_approval, .s-unknown { color:var(--warn); }
   form.login { max-width:420px; margin:12vh auto; background:var(--card); border:1px solid var(--line); border-radius:10px; padding:24px; }
   form.login input { width:100%; font:inherit; padding:9px 10px; border:1px solid var(--line); border-radius:8px; margin:6px 0 14px; }
-  #status { min-height:20px; color:var(--muted); font-size:13px; }
+  #status { max-width:1080px; margin:12px auto 0; padding:0 24px; color:var(--ink); font-size:14px; }
+  #status:empty { display:none; }
+  td { overflow-wrap:anywhere; }
+  .scroll { overflow-x:auto; }
   .grid2 { display:grid; grid-template-columns:2fr 1fr; gap:20px; }
-  @media (max-width: 800px) { .grid2 { grid-template-columns:1fr; } .item { grid-template-columns:1fr; } }
+  @media (max-width: 800px) { .grid2 { grid-template-columns:1fr; } .item { grid-template-columns:1fr; } .hide-sm { display:none; } th, td { padding:8px 10px; } header { padding:12px 16px; } main { padding:16px; } }
+  .grid2 > * { min-width:0; }
 </style>
 </head>
 <body>
@@ -46,6 +50,7 @@
   <h1>Approval inbox</h1>
   <div><span id="who" class="meta"></span> <button id="logout" hidden>Sign out</button></div>
 </header>
+<p id="status" role="status" aria-live="polite"></p>
 <main id="app">
   <form class="login" id="login">
     <h2 style="margin-top:0;font-size:18px">Sign in</h2>
@@ -57,7 +62,6 @@
     <p class="meta">The key stays in this browser tab only. Prototype: a shared admin key, not per-person accounts.</p>
   </form>
 </main>
-<p id="status" role="status" aria-live="polite" style="max-width:1080px;margin:0 auto;padding:0 24px"></p>
 <script>
 "use strict";
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -128,16 +132,16 @@ async function render() {
         a.reason ? h("div", { class: "reason" }, a.reason) : ""),
       h("div", { class: "actions" }, yes, no)));
   }
-  const table = h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "When"), h("th", {}, "Action"), h("th", {}, "Customer"), h("th", {}, "Ticket"), h("th", { style: "text-align:right" }, "Amount"), h("th", {}, "Status"))));
+  const table = h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "When"), h("th", {}, "Action"), h("th", { class: "hide-sm" }, "Customer"), h("th", { class: "hide-sm" }, "Ticket"), h("th", { style: "text-align:right" }, "Amount"), h("th", {}, "Status"))));
   const tb = h("tbody");
-  for (const a of recent.data) tb.append(h("tr", {}, h("td", {}, ago(a.created_at)), h("td", {}, a.kind), h("td", {}, a.customer_id), h("td", {}, a.ticket_id), h("td", { class: "num" }, money(a.amount, a.currency)), h("td", { class: `s-${a.status}` }, `${a.status.replace("_", " ")}${a.resolved_by ? ` (${a.resolved_by})` : ""}`)));
+  for (const a of recent.data) tb.append(h("tr", {}, h("td", {}, ago(a.created_at)), h("td", {}, a.kind), h("td", { class: "hide-sm" }, a.customer_id), h("td", { class: "hide-sm" }, a.ticket_id), h("td", { class: "num" }, money(a.amount, a.currency)), h("td", { class: `s-${a.status}` }, `${a.status.replace("_", " ")}${a.resolved_by ? ` (${a.resolved_by})` : ""}`)));
   table.append(tb);
-  const recentSec = h("section", {}, h("h2", {}, "Recent actions"), recent.data.length ? table : h("div", { class: "empty" }, "No actions yet."));
+  const recentSec = h("section", {}, h("h2", {}, "Recent actions"), recent.data.length ? h("div", { class: "scroll" }, table) : h("div", { class: "empty" }, "No actions yet."));
   const blocked = h("section", {}, h("h2", {}, "Blocked (7 days)"));
   if (!stats.blocked_by_reason.length) blocked.append(h("div", { class: "empty" }, "Nothing blocked."));
   else { const t = h("table"); for (const b of stats.blocked_by_reason) t.append(h("tr", {}, h("td", {}, b.reason.replaceAll("_", " ")), h("td", { class: "num" }, String(b.n)))); blocked.append(t); }
   blocked.append(h("div", { class: "empty" }, `Evidence chain: ${stats.evidence.ok ? "intact" : "BROKEN at entry " + stats.evidence.broken_at_seq} (${stats.evidence.checked} entries)`));
-  $("#app").replaceChildren(tiles, queue, h("div", { class: "grid2" }, recentSec, blocked));
+  $("#app").replaceChildren(queue, tiles, h("div", { class: "grid2" }, recentSec, blocked));
 }
 render();
 setInterval(() => { if (session && document.visibilityState === "visible") render(); }, 15000);
