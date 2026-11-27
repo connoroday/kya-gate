@@ -217,3 +217,29 @@ test("stats: separates automated from human-approved and estimates staff time wi
   assert.equal(s.estimated_staff_minutes_saved.value, 5);
   assert.match(s.estimated_staff_minutes_saved.assumption, /5 min/);
 });
+
+test("crash recovery: an orphaned 'reserved' action is reconciled, not stranded and not double-paid", async () => {
+  const { gate, stripe, store, token, advance } = setup();
+  // Simulate a crash after the reservation committed but before the processor call returned:
+  // make the processor hang forever so execute() never finishes, then "restart".
+  const realCreate = stripe.createRefund;
+  stripe.createRefund = () => new Promise(() => {});
+  refund(gate, token, "ch_alice_1", 1000, "orphan"); // never resolves
+  await new Promise((r) => setImmediate(r));
+  const orphan = store.get("SELECT * FROM actions WHERE idem_key = 'orphan'");
+  assert.equal(orphan.status, "reserved");
+  stripe.createRefund = realCreate;
+  assert.deepEqual(await gate.reconcile(), []); // too fresh: might still be in flight
+  advance(2 * 60 * 1000 + 1);
+  const [rec] = await gate.reconcile();
+  assert.equal(rec.status, "succeeded");
+  assert.equal(stripe.refunds.length, 1);
+  assert.equal((await gate.reconcile()).length, 0);
+});
+
+test("concurrent retries with the same idempotency key return one action, never a 500", async () => {
+  const { gate, token, stripe } = setup();
+  const results = await Promise.all([1, 2, 3].map(() => refund(gate, token, "ch_alice_1", 1000, "dup-key")));
+  assert.equal(new Set(results.map((r) => r.id)).size, 1);
+  assert.equal(stripe.refunds.length, 1);
+});

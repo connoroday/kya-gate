@@ -1,57 +1,93 @@
 # kya-gate
 
-An enforcement gateway for refunds issued by AI support agents. The agent never holds the Stripe key. It holds a short-lived **grant** that is bound to one customer, one ticket and one agent, with money caps. Every refund goes through the gate, which checks the real charge at Stripe before any money moves.
+Lets AI support agents issue **refunds and account credits** that can't go to the wrong customer, can't exceed what's refundable or what you allowed, and leave evidence that holds up in a security review or a chargeback dispute.
 
-This is the "trusted executor" that the earlier KYA prototype listed as its main missing piece. The old `/api/policy-decisions` endpoint returned `execution_authorized: false` and anyone with the Stripe key could skip it. This one can't be skipped, because the gate is the only thing holding the key.
+The agent never holds your Stripe key. When a customer authenticates in chat, your backend mints a short-lived **grant** bound to that customer, ticket and agent, listing the allowed actions and money caps. Every action goes through the gate, which checks the real charge at Stripe before money moves.
 
-## Why this shape
+```
+customer signs in ──► your backend ──POST /grants──► kya-gate ──(holds rk_ key)──► Stripe
+                                                        ▲
+AI agent ──MCP tools / HTTP with grant token────────────┘
+staff ──/inbox approve/reject──► kya-gate           Stripe ──signed webhooks──► kya-gate
+```
 
-Generic MCP gateways (PolicyLayer, Strac, Gravitee) can rate-limit `create_refund` or cap `args.amount`. What they don't know about is money:
+## What it enforces
 
-| Control | Generic gateway | kya-gate |
-|---|---|---|
-| Refund only charges belonging to the customer in *this* conversation | no | yes (main defense against prompt injection) |
-| Refund ≤ remaining refundable balance, including other in-flight refunds | no | yes |
-| Cumulative caps per grant, per customer (30d, across sessions) and per org (24h) | partial (call counts) | yes, in cents, reserved atomically |
-| Refund window, block refunds on disputed charges | no | yes |
-| Human approval that holds budget, expires, and re-checks the live charge before paying | approval only | yes |
-| Timeout handling: an "unknown" outcome stays budgeted until reconciled, retried with the same idempotency key | no | yes |
-| Hash-chained evidence linking ticket → grant → decision → Stripe refund ID | logs | yes |
+| Control | Notes |
+|---|---|
+| Customer binding | Refunds only on charges whose `customer` matches the grant. Credits always land on the grant's customer. This is the main defense against prompt injection |
+| Refundable balance | Charge amount minus already-refunded minus in-flight actions |
+| Per-action cap, grant total | Shared across refunds and credits |
+| Customer 30-day cap, org 24-hour cap | Across all grants and chat sessions. A new session doesn't reset them |
+| Refund window, disputed charges | Configurable window. Refunds on disputed charges are blocked by default |
+| Human approval above a threshold | Holds budget, expires after 15 min, re-checks the live charge before paying |
+| Exactly-once execution | Idempotency keys end to end. Concurrent retries return one action |
+| Ambiguous outcomes | Timeouts become `unknown` and stay budgeted. Reconciliation finds the action at Stripe by metadata or retries safely. Orphaned reservations (crash mid-call) are recovered the same way |
+| Async failures | Signed `charge.refund.updated` webhooks mark failed refunds and release budget. Disputes are linked in the evidence |
+| Evidence | Hash-chained, append-only log of every grant, decision, denial, approval, outcome and event |
 
 ## Run it
 
-Node 22.5+ (uses built-in `node:sqlite`). No dependencies.
+Node 22.5+ (built-in `node:sqlite`). No dependencies.
 
 ```sh
-npm test         # 18 tests: adversarial matrix + end-to-end over HTTP and MCP
-npm run demo     # 60-second story for discovery calls (offline, mock processor)
+npm test       # 29 tests: adversarial matrix, HTTP + MCP end to end, real Stripe adapter vs a wire-format fake
+npm run demo   # 60-second offline story for discovery calls
 
-KYA_ADMIN_KEY=$(openssl rand -hex 16) KYA_SECRET=$(openssl rand -hex 32) npm start   # mock processor
-STRIPE_KEY=rk_test_... KYA_ADMIN_KEY=... KYA_SECRET=... KYA_DB=gate.sqlite npm start  # Stripe test mode
+# Local server with the in-memory mock processor; open http://127.0.0.1:8787/inbox
+KYA_ADMIN_KEY=$(openssl rand -hex 16) KYA_SECRET=$(openssl rand -hex 32) npm start
+
+# Stripe test mode
+STRIPE_KEY=rk_test_... STRIPE_WEBHOOK_SECRET=whsec_... KYA_ADMIN_KEY=... KYA_SECRET=... KYA_DB=gate.sqlite npm start
 ```
 
 Live keys are refused unless `KYA_ALLOW_LIVE=yes`. Don't set it yet.
 
-## Flow
+### First run against real Stripe (test mode)
 
-1. **The merchant backend** (with the admin key) calls `POST /grants` when a customer authenticates in chat:
-   `{customer_id, ticket_id, agent_id, currency, max_per_refund, max_total, approval_above?, ttl_ms?}` → returns a `kyg_…` token.
-2. **The agent** gets that token through the MCP server (`KYA_GRANT=kyg_… npm run mcp`), which exposes `lookup_charge` and `refund_charge`. Over HTTP: `GET /charges/:id`, and `POST /refunds` with an `Idempotency-Key`.
-3. **The gate** decides: `succeeded`, `pending_approval` (202), or a 403 with a machine-readable reason.
-4. **People** handle held refunds with `POST /refunds/:id/approve|reject`. A scheduler should call `POST /reconcile` to resolve `unknown` outcomes. `GET /evidence` returns the chain and whether it verifies.
+```sh
+STRIPE_SETUP_KEY=sk_test_... STRIPE_KEY=rk_test_... npm run smoke
+```
+
+This creates two test customers with real test charges and checks: own-charge lookup, cross-customer hiding, refund execution with metadata, idempotent replay (one refund at Stripe), cross-customer denial, caps, a balance credit (customer balance −1500), shared budgets, disputed-charge blocking, reconciliation and evidence. The gate's restricted key needs **Charges: Read, Refunds: Write, Customers: Write** (for balance credits).
+
+The script passes against a local fake that follows Stripe's wire format (`test/stripe-adapter.test.js`). It has **not yet been run against Stripe itself**. That's the first thing to do with a test key.
+
+## API
+
+| Who | Endpoint | Purpose |
+|---|---|---|
+| Your backend (admin key) | `POST /grants` | `{customer_id, ticket_id, agent_id, currency, allowed_actions?: ["refund","credit"], max_per_action, max_total, approval_above?, ttl_ms?}` → `{grant, token}`. Defaults to refunds only |
+| | `POST /grants/:id/revoke` | End authority immediately (e.g. the chat closed) |
+| Agent (grant token) | `GET /charges/:id` | Refundable balance, only for the customer's own charges |
+| | `POST /refunds`, `POST /credits` | Requires `Idempotency-Key`. Returns 200 `succeeded`/`unknown`/`failed`, 202 `pending_approval`, or 403 with a reason code |
+| | `POST /refunds?dry_run=1`, `/credits?dry_run=1` | **Shadow mode:** `would_allow` / `would_escalate` / `would_deny`, with nothing reserved or executed |
+| Staff (admin key) | `GET /inbox` | Approval inbox (web page) |
+| | `GET /actions?status=pending_approval`, `POST /actions/:id/approve` or `reject` | Same as the inbox, over the API |
+| | `GET /stats?days=7&minutes_per_manual_action=4` | Automated vs human-approved totals, blocked attempts by reason, shadow results, estimated staff minutes saved (assumption stated in the response) |
+| | `POST /reconcile`, `GET /evidence` | Runs every 60 s automatically; evidence with chain verification |
+| Stripe | `POST /webhooks/stripe` | Verified with `STRIPE_WEBHOOK_SECRET`; subscribe to `charge.refund.updated` and `charge.dispute.created` |
+
+MCP server for agents: `KYA_GATE_URL=http://127.0.0.1:8787 KYA_GRANT=kyg_... npm run mcp` exposes `lookup_charge`, `refund_charge` and `credit_account`.
+
+Optional: `SLACK_WEBHOOK_URL=https://hooks.slack.com/...` plus `PUBLIC_URL` posts a short notice when an action needs approval. It includes the ticket ID only, no customer ID.
+
+## Pilot playbook
+
+1. **Shadow week:** the customer's agent keeps its current refund path, and every refund is mirrored to `?dry_run=1`. `GET /stats` → `shadow` shows what would have been blocked or escalated.
+2. **Enforce in test mode:** run `npm run smoke`, then point the agent's MCP config at the gate with test keys.
+3. **Live with low caps:** small `max_per_action`, approvals above a low threshold, and a weekly `stats` review with the customer.
 
 ## Honest limits
 
-- The Stripe adapter follows Stripe's documented REST API, but it has **not been run against Stripe** (the environment this was built in had no network). First job: run the test-mode checklist below.
-- It runs as a single process on SQLite. Atomicity comes from SQLite transactions. Running several instances needs Postgres with row locks, or one writer.
-- The evidence chain detects edits to the log. It doesn't stop someone with full database and code access from rewriting everything. Anchor the head hash externally (e.g. emailed daily, or stored in an S3 bucket with object lock) for real tamper-evidence.
-- Charge ownership trusts `charge.customer`. Guest checkouts with no Stripe customer need a different binding (e.g. order ID + verified email). Decide this with a design partner.
-- The grant is only as good as the merchant's customer authentication. The gate makes sure the agent can't go beyond what the merchant authorized. It doesn't decide who the customer is.
-- No dashboard yet. Approvals happen through the API.
+- Single process on SQLite. Atomicity comes from SQLite transactions. Multiple instances need Postgres with row locks, or a single writer.
+- The evidence chain detects edits but isn't anchored externally. Publish the head hash daily (for example to object-locked storage) for real tamper-evidence.
+- Customer binding trusts `charge.customer`. Guest checkouts with no Stripe customer need a different binding (order ID + verified email).
+- The grant is only as strong as the merchant's chat authentication.
+- The inbox uses one shared admin key, not per-person accounts. Approver names are typed in by the person approving, not verified.
+- An approval can be executed after the grant's own expiry, as long as it's inside the 15-minute approval window.
+- Stats totals are only meaningful in a single currency (`currency: "mixed"` warns otherwise).
 
-## Stripe test-mode checklist (next session)
+## License
 
-1. Create a restricted key with Refunds: write, Charges: read, everything else: none. Tag it as an agent key.
-2. Create two test customers with charges, start the gate with `STRIPE_KEY=rk_test_…`, and replay `demo/demo.js` against HTTP.
-3. Confirm `metadata.kya_refund_id` shows on the refunds in the Stripe dashboard, and that `GET /v1/refunds?charge=` finds them for reconciliation.
-4. Add a `charge.refund.updated` webhook handler so asynchronous refund failures move `succeeded` → `failed`.
+Apache-2.0. This is a placeholder choice for the open-source plan; change it before publishing if you prefer another license.

@@ -26,6 +26,7 @@ export const DEFAULT_POLICY = Object.freeze({
   approval_ttl_ms: 15 * 60 * 1000,   // pending approvals expire and release budget
   max_grant_ttl_ms: 2 * 60 * 60 * 1000,
   block_disputed: true,
+  stale_reservation_ms: 2 * 60 * 1000, // a 'reserved' action this old was orphaned (e.g. crash before the processor call)
 });
 
 export class GateError extends Error {
@@ -235,6 +236,12 @@ export function createGate({ store, processor, secret, policy = {}, clock = () =
       });
     } catch (e) {
       if (e instanceof GateError && e.status === 403) deny(e.code, e.message);
+      // A concurrent retry with the same key won the insert: answer as a replay, never a 500.
+      if (/UNIQUE constraint failed: actions\.grant_id, actions\.idem_key/.test(String(e.message))) {
+        const winner = store.get("SELECT * FROM actions WHERE grant_id = ? AND idem_key = ?", g.id, key);
+        if (winner.request_hash !== hash) throw new GateError(409, "idempotency_conflict", "This Idempotency-Key was used for a different action");
+        return view(winner, true);
+      }
       throw e;
     }
     if (row.status === "pending_approval") {
@@ -273,9 +280,12 @@ export function createGate({ store, processor, secret, policy = {}, clock = () =
 
   // Resolve 'unknown' outcomes: look for our action at the processor by metadata; if it is
   // not there, retry with the same idempotency key (safe: the processor dedupes).
+  // Also picks up orphaned 'reserved' actions (process died before or during the processor call):
+  // they are treated exactly like 'unknown', so a crash can neither strand budget nor double-pay.
   async function reconcile() {
     const results = [];
-    for (const r of store.all("SELECT * FROM actions WHERE status = 'unknown'")) {
+    const rows = store.all("SELECT * FROM actions WHERE status = 'unknown' OR (status = 'reserved' AND updated_at <= ?)", clock() - P.stale_reservation_ms);
+    for (const r of rows) {
       try {
         const list = r.kind === "refund" ? await processor.listRefunds(r.charge_id) : await processor.listCredits(r.customer_id);
         const found = list.find((x) => x.metadata?.kya_action_id === r.id);

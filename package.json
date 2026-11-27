@@ -1,14 +1,18 @@
 {
   "name": "kya-gate",
-  "version": "0.1.0",
-  "description": "Enforcement gateway for agent-initiated refunds: customer-bound grants, money-aware limits, reconciliation and hash-chained evidence.",
+  "version": "0.2.0",
+  "description": "Enforcement gateway for refunds and credits issued by AI agents: customer-bound grants, money-aware limits, approvals, reconciliation and hash-chained evidence.",
   "type": "module",
   "private": true,
-  "engines": { "node": ">=22.5" },
+  "engines": {
+    "node": ">=22.5"
+  },
   "scripts": {
     "test": "node --no-warnings --test --test-timeout=20000 test/*.test.js",
     "start": "node --no-warnings src/server.js",
     "demo": "node --no-warnings demo/demo.js",
-    "mcp": "node --no-warnings src/mcp.js"
-  }
+    "mcp": "node --no-warnings src/mcp.js",
+    "smoke": "node --no-warnings scripts/stripe-smoke.mjs"
+  },
+  "license": "Apache-2.0"
 }
