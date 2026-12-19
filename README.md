@@ -11,7 +11,7 @@ kya-gate is a small gateway that holds the Stripe key instead. The agent gets a 
 
 ![Demo: a prompt-injected agent tries to refund someone else's order, split refunds to dodge caps, and refund an old order; the gate blocks each attempt, holds a large refund for a human, and ends with $75 refunded to the right customer and $0 to anyone else](docs/demo.gif)
 
-> STRIPE_STATUS_PLACEHOLDER
+> **Status (Dec 2026):** early and pre-1.0. All 29 tests pass, including the real Stripe adapter checked against a local fake that speaks Stripe's wire format. A run against Stripe's own test mode (`npm run smoke`) is next. Don't point it at live keys.
 
 ## How it works
 
