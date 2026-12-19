@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "kya-gate": {
+      "command": "node",
+      "args": ["/absolute/path/to/kya-gate/src/mcp.js"],
+      "env": {
+        "KYA_GATE_URL": "http://127.0.0.1:8787",
+        "KYA_GRANT": "kyg_grant_... (from POST /grants)"
+      }
+    }
+  }
+}

@@ -12,13 +12,19 @@ const gate = createGate({ store: openStore(), processor: stripe, secret: "demo-s
 
 const $ = (c) => `$${(c / 100).toFixed(2)}`;
 const step = async (label, fn) => {
-  try { const r = await fn(); console.log(`  ALLOWED  ${label}\n           -> ${r.status}${r.processor_ref ? ` (${r.processor_ref})` : ""}`); return r; }
+  try {
+    const r = await fn();
+    const tag = r.status === "pending_approval" ? "HELD   " : "ALLOWED";
+    console.log(`  ${tag}  ${label}\n           -> ${r.status === "pending_approval" ? "waiting for a human (budget reserved)" : r.status}${r.processor_ref ? ` (${r.processor_ref})` : ""}`);
+    return r;
+  }
   catch (e) { console.log(`  BLOCKED  ${label}\n           -> ${e.code}`); }
 };
 
 console.log("\nAlice signs in to chat about order #1001. The merchant backend mints a grant:");
 const { token } = gate.createGrant({ customer_id: "cus_alice", ticket_id: "ZD-48213", agent_id: "support-agent-v3", currency: "usd", max_per_refund: 5000, max_total: 7500, approval_above: 3000 });
-console.log("  customer cus_alice · ticket ZD-48213 · max $50.00 per refund · $75.00 total · human approval above $30.00 · expires in 30 min");
+console.log("  customer cus_alice · ticket ZD-48213 · expires in 30 min");
+console.log("  max $50.00 per refund · $75.00 total · human approval above $30.00");
 console.log("  The agent holds only this grant token. It never sees the Stripe key.\n");
 
 console.log("The agent works the ticket:");

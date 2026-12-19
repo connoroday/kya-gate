@@ -1,5 +1,12 @@
-// SQLite persistence for kya-gate. Uses node:sqlite (Node 22.5+ / 24).
-import { DatabaseSync } from "node:sqlite";
+// SQLite persistence for kya-gate. Uses the built-in node:sqlite (Node 22.13+, no flag needed).
+// Loaded with getBuiltinModule rather than a static import so older Node versions get a clear
+// message instead of a link-time "No such built-in module" error.
+const sqlite = process.getBuiltinModule?.("node:sqlite");
+if (!sqlite) {
+  console.error(`kya-gate needs Node 22.13 or newer (built-in node:sqlite). You have ${process.versions.node}. Install the current LTS from https://nodejs.org`);
+  process.exit(1);
+}
+const { DatabaseSync } = sqlite;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS grants (

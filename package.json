@@ -2,10 +2,27 @@
   "name": "kya-gate",
   "version": "0.2.0",
   "description": "Enforcement gateway for refunds and credits issued by AI agents: customer-bound grants, money-aware limits, approvals, reconciliation and hash-chained evidence.",
+  "author": "Connor O'Day",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/connoroday/kya-gate.git"
+  },
+  "homepage": "https://github.com/connoroday/kya-gate#readme",
+  "keywords": [
+    "ai-agents",
+    "mcp",
+    "stripe",
+    "refunds",
+    "payments",
+    "guardrails",
+    "agentic-commerce",
+    "spend-controls"
+  ],
   "type": "module",
   "private": true,
   "engines": {
-    "node": ">=22.5"
+    "node": ">=22.13"
   },
   "scripts": {
     "test": "node --no-warnings --test --test-timeout=20000 test/*.test.js",
@@ -13,6 +30,5 @@
     "demo": "node --no-warnings demo/demo.js",
     "mcp": "node --no-warnings src/mcp.js",
     "smoke": "node --no-warnings scripts/stripe-smoke.mjs"
-  },
-  "license": "Apache-2.0"
+  }
 }
